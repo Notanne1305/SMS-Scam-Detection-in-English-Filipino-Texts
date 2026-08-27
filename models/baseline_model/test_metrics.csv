@@ -1,0 +1,2 @@
+accuracy,precision_scam,recall_scam,f1_scam,precision_weighted,recall_weighted,f1_weighted,roc_auc
+0.98519,0.96028,0.985612,0.972781,0.985434,0.98519,0.98525,0.997729
