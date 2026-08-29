@@ -20,3 +20,25 @@ __pycache__/
 # OS System Files
 .DS_Store
 Thumbs.db
+
+# Model checkpoints - too large for GitHub (100MB limit), share via
+# Google Drive / Hugging Face Hub instead
+models/
+*.pth
+*.bin
+*.safetensors
+
+# Hugging Face model cache (downloaded pretrained weights, e.g. bert-base-multilingual-cased)
+.cache/
+**/huggingface/
+
+# Large datasets - keep raw/preprocessed data out of git too;
+# share via Google Drive or regenerate via preprocessing.py instead
+data/raw/
+data/preprocessed/
+data/splits/
+*.csv
+*.xlsx
+
+# Environment variables / secrets (e.g. HF_TOKEN, API keys)
+.env

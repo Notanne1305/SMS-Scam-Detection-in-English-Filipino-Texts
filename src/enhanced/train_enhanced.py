@@ -8,12 +8,11 @@ from sklearn.metrics import accuracy_score, precision_recall_fscore_support
 from sklearn.utils.class_weight import compute_class_weight
 import pandas as pd
 import numpy as np
-from tqdm import tqdm 
+from tqdm import tqdm
 
 # ---------------------------------------------------------
 # DYNAMIC PATH ROUTING (Project Root Firewall)
 # ---------------------------------------------------------
-# Anchors paths relative to project root regardless of execution directory
 BASE_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")) if "preprocessing" in __file__ or "src" in __file__ else os.getcwd()
 
 PREPROCESSED_DIR = os.path.join(BASE_DIR, "data", "preprocessed")
@@ -21,18 +20,33 @@ MODEL_SAVE_DIR = os.path.join(BASE_DIR, "models", "enhanced")
 os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
 
 # ---------------------------------------------------------
+# TESTING MODE - flip this to False for the real training run.
+# When True: uses 1 epoch and a small sample of the data, so you can confirm
+# the whole pipeline (data loading, GPU, checkpointing) works in a minute or
+# two instead of sitting through a full multi-hour run just to catch a typo.
+# ---------------------------------------------------------
+TESTING_MODE = True
+
+# ---------------------------------------------------------
 # BLOCK 1: HYPERPARAMETERS & TRAINING CONFIGURATION
 # Diagram: AdamW | lr={1e-5, 2e-5, 3e-5} | Grad clipping = 1.0
 # ---------------------------------------------------------
 MODEL_NAME = "bert-base-multilingual-cased"
 MAX_LEN = 128
-BATCH_SIZE = 16
-EPOCHS = 3
 
-# FIX (item #3): lr is now a list so the diagram's full search range
-# {1e-5, 2e-5, 3e-5} is actually tried, not just one hardcoded value.
-# train_enhanced_model() loops over this and reports the best-performing LR.
-LEARNING_RATES_TO_TRY = [1e-5, 2e-5, 3e-5]
+# FIX: batch size reduced from 16 -> 4. Task Manager showed dedicated GPU
+# memory at 3.8/4.0 GB with the RTX 2050's 4GB VRAM ceiling - this leaves
+# almost no headroom and risks an out-of-memory crash on a slightly longer
+# batch. If you later train on HPC/Colab with more VRAM, this can go back up.
+BATCH_SIZE = 4
+
+EPOCHS = 1 if TESTING_MODE else 3
+
+# lr is a list so the diagram's full search range {1e-5, 2e-5, 3e-5} is
+# actually tried, not just one hardcoded value. In TESTING_MODE, only try
+# one LR - no need to search 3x for a quick sanity check.
+LEARNING_RATES_TO_TRY = [2e-5] if TESTING_MODE else [1e-5, 2e-5, 3e-5]
+
 GRAD_CLIP_VALUE = 1.0
 
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
@@ -69,10 +83,10 @@ class SMSBilingualDataset(Dataset):
             return_attention_mask=True,
             return_token_type_ids=True,
             return_tensors='pt',
-)
+        )
 
         # Explicitly assign Language ID to token_type_ids vector
-        # (repurposes BERT's segment-embedding slot as the Language ID embedding —
+        # (repurposes BERT's segment-embedding slot as the Language ID embedding -
         # documented in the write-up as an intentional reuse, not a missing embedding table)
         token_type_ids = encoding['token_type_ids'].flatten()
         token_type_ids[encoding['attention_mask'].flatten() == 1] = lang_id
@@ -92,29 +106,21 @@ class EnhancedSMSBERT(nn.Module):
     def __init__(self, model_name, num_classes=2):
         super(EnhancedSMSBERT, self).__init__()
 
-        # 12 Transformer Encoder Layers (fine-tuned on EN-FIL data)
-        # Includes Embedding Layer: Token + Segment + Positional + Language ID
         self.bert = AutoModel.from_pretrained(model_name)
         hidden_size = self.bert.config.hidden_size  # 768-dim vector per token
 
         # Custom Classification Head
         # Linear(768 -> 256) -> PReLU -> Dropout(0.3) -> Linear(256 -> 64) -> PReLU -> Linear(64 -> 2)
-        # FIX (item #2): 84 -> 64 to match the diagram's Dense layer 2 spec.
-        # The final Linear(64 -> num_classes) is the necessary projection to logit
-        # space before the loss function's internal softmax — the diagram's "Softmax(2)"
-        # box corresponds to this projection + the softmax applied inside CrossEntropyLoss
-        # during training (see inference note in train loop below).
         self.classifier = nn.Sequential(
             nn.Linear(hidden_size, 256),
-            nn.PReLU(),  # f(x) = max(ax, x), a learnable
-            nn.Dropout(0.3),  # 30% neurons zeroed
-            nn.Linear(256, 64),   # was 84 — now matches diagram
-            nn.PReLU(),  # learnable activation
-            nn.Linear(64, num_classes)  # raw logits -> [p_scam, p_ham] via softmax at inference
+            nn.PReLU(),
+            nn.Dropout(0.3),
+            nn.Linear(256, 64),
+            nn.PReLU(),
+            nn.Linear(64, num_classes)
         )
 
     def forward(self, input_ids, attention_mask, token_type_ids):
-        # Pass through Embedding + 12 Transformer Encoder Layers
         outputs = self.bert(
             input_ids=input_ids,
             attention_mask=attention_mask,
@@ -122,26 +128,17 @@ class EnhancedSMSBERT(nn.Module):
             output_hidden_states=True
         )
 
-        # Last hidden state sequence: (batch_size, seq_len, 768)
         sequence_output = outputs.last_hidden_state
 
         # --- GLOBAL MAX POOLING (replaces [CLS]-only) ---
-        # All token hidden states h_1, h_2 ... h_n (768-dim each) -> max(h_1..h_n) per dimension
         input_mask_expanded = attention_mask.unsqueeze(-1).expand(sequence_output.size()).float()
 
-        # FIX (item #1 — critical bug): the original in-place assignment
-        #   sequence_output[input_mask_expanded == 0] = -1e9
-        # mutates a tensor that autograd still needs for backprop through BERT's
-        # last encoder layer, and will raise:
-        #   RuntimeError: one of the variables needed for gradient computation
-        #   has been modified by an inplace operation
-        # masked_fill returns a NEW tensor instead of mutating sequence_output in place.
+        # masked_fill returns a NEW tensor instead of mutating sequence_output in place
+        # (in-place assignment here would break autograd during backprop).
         sequence_output = sequence_output.masked_fill(input_mask_expanded == 0, -1e9)
 
-        # Max pooling across sequence dimension -> 768-dim vector
         pooled_output, _ = torch.max(sequence_output, dim=1)
 
-        # Pass through Custom Classification Head
         logits = self.classifier(pooled_output)
         return logits
 
@@ -152,18 +149,13 @@ def train_one_config(train_loader, val_loader, learning_rate, class_weights_tens
     """Trains one full run at a given learning rate. Returns best val F1 and checkpoint path."""
     model = EnhancedSMSBERT(MODEL_NAME).to(DEVICE)
 
-    # FIX (item #4): weighted loss function added, using inverse class frequency.
-    # SMOTE (applied upstream when building train_70_balanced.csv) rebalances the
-    # dataset by oversampling; the weighted loss is an additional safeguard directly
-    # matching the proposal's "SMOTE oversampling AND a weighted loss function" plan.
-    # If train_70_balanced.csv is already perfectly balanced, these weights will end
-    # up ~ [1.0, 1.0] and this becomes a no-op — safe either way.
     criterion = nn.CrossEntropyLoss(weight=class_weights_tensor)
 
     optimizer = AdamW(model.parameters(), lr=learning_rate, weight_decay=0.01)
 
     best_val_f1 = 0.0
-    checkpoint_path = os.path.join(MODEL_SAVE_DIR, f"best_enhanced_model_lr{learning_rate}.pth")
+    suffix = "_TEST" if TESTING_MODE else ""
+    checkpoint_path = os.path.join(MODEL_SAVE_DIR, f"best_enhanced_model_lr{learning_rate}{suffix}.pth")
 
     for epoch in range(EPOCHS):
         model.train()
@@ -182,13 +174,11 @@ def train_one_config(train_loader, val_loader, learning_rate, class_weights_tens
             total_train_loss += loss.item()
             loss.backward()
 
-            # Grad clipping: clip value = 1.0 (as specified in diagram)
             torch.nn.utils.clip_grad_norm_(model.parameters(), max_norm=GRAD_CLIP_VALUE)
             optimizer.step()
 
         avg_train_loss = total_train_loss / len(train_loader)
 
-        # Validation Loop
         model.eval()
         val_preds, val_true = [], []
         with torch.no_grad():
@@ -210,7 +200,6 @@ def train_one_config(train_loader, val_loader, learning_rate, class_weights_tens
         print(f"  [lr={learning_rate}] Epoch {epoch+1}/{EPOCHS} | Train Loss: {avg_train_loss:.4f} "
               f"| Val Acc: {val_acc:.4f} | Val Precision: {precision:.4f} | Val Recall: {recall:.4f} | Val F1: {f1:.4f}")
 
-        # Checkpointing: saves best weights for this learning rate
         if f1 > best_val_f1:
             best_val_f1 = f1
             torch.save(model.state_dict(), checkpoint_path)
@@ -221,7 +210,11 @@ def train_one_config(train_loader, val_loader, learning_rate, class_weights_tens
 
 def train_enhanced_model():
     print("========================================")
-    print(" TRAINING ENHANCED BILINGUAL BERT MODEL")
+    if TESTING_MODE:
+        print(" TESTING MODE - quick pipeline sanity check")
+        print(" (small data sample, 1 epoch, 1 learning rate)")
+    else:
+        print(" TRAINING ENHANCED BILINGUAL BERT MODEL")
     print("========================================\n")
     print(f"Device: {DEVICE}")
 
@@ -235,10 +228,13 @@ def train_enhanced_model():
     train_df = pd.read_csv(train_path)
     val_df = pd.read_csv(val_path)
 
-    print(f"Loaded Balanced Train Set: {len(train_df)} rows")
-    print(f"Loaded Validation Set:     {len(val_df)} rows\n")
+    if TESTING_MODE:
+        train_df = train_df.sample(n=min(200, len(train_df)), random_state=42).reset_index(drop=True)
+        val_df = val_df.sample(n=min(50, len(val_df)), random_state=42).reset_index(drop=True)
 
-    # Compute class weights from the actual training labels (see FIX item #4 above).
+    print(f"Loaded Train Set: {len(train_df)} rows")
+    print(f"Loaded Validation Set: {len(val_df)} rows\n")
+
     class_weights_np = compute_class_weight(
         class_weight='balanced',
         classes=np.unique(train_df['Label'].values),
@@ -247,22 +243,21 @@ def train_enhanced_model():
     class_weights_tensor = torch.tensor(class_weights_np, dtype=torch.float32).to(DEVICE)
     print(f"Computed class weights [Ham, Scam]: {class_weights_np}\n")
 
-    # Initialize Multilingual Tokenizer
     tokenizer = AutoTokenizer.from_pretrained(MODEL_NAME)
 
-    # Safely extract Language column if available, else default
     train_langs = train_df['Language'].values if 'Language' in train_df.columns else ['English']*len(train_df)
     val_langs = val_df['Language'].values if 'Language' in val_df.columns else ['English']*len(val_df)
 
     train_dataset = SMSBilingualDataset(train_df['Text'].values, train_df['Label'].values, train_langs, tokenizer, MAX_LEN)
     val_dataset = SMSBilingualDataset(val_df['Text'].values, val_df['Label'].values, val_langs, tokenizer, MAX_LEN)
 
-    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True)
-    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False)
+    # num_workers + pin_memory added
+    
+    train_loader = DataLoader(train_dataset, batch_size=BATCH_SIZE, shuffle=True,
+                               num_workers=2, pin_memory=True)
+    val_loader = DataLoader(val_dataset, batch_size=BATCH_SIZE, shuffle=False,
+                             num_workers=2, pin_memory=True)
 
-    # FIX (item #3): actually loop over the diagram's learning-rate search range
-    # instead of training once at a hardcoded value. Each run gets its own checkpoint;
-    # the best-performing LR overall is reported at the end.
     print("--- Learning Rate Search Started ---")
     results = {}
     for lr in LEARNING_RATES_TO_TRY:
@@ -280,6 +275,9 @@ def train_enhanced_model():
         print(f"  lr={lr}: best Val F1 = {f1:.4f}{marker}")
     print(f"\n Overall Best Val F1: {best_f1_overall:.4f} (lr={best_lr})")
     print(f" Best Weights Checkpointed at: {best_ckpt_overall}")
+    if TESTING_MODE:
+        print("\n NOTE: this was a TESTING_MODE run on a small sample.")
+        print(" Set TESTING_MODE = False at the top of this file for the real run.")
     print("========================================")
 
 if __name__ == "__main__":
