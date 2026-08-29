@@ -263,47 +263,47 @@ if __name__ == "__main__":
     except Exception as e:
         print(f"Failed to process Batch 4: {e}")
 
-    # ==========================================
-    # TOTAL SUMMARY ACROSS ALL BATCHES
-    # ==========================================
-    print("\n" + "="*60)
-    print("OVERALL TOTALS ACROSS ALL BATCHES")
-    print("="*60)
+    # # ==========================================
+    # # TOTAL SUMMARY ACROSS ALL BATCHES
+    # # ==========================================
+    # print("\n" + "="*60)
+    # print("OVERALL TOTALS ACROSS ALL BATCHES")
+    # print("="*60)
     
-    try:
-        # Load all preprocessed files
-        preprocessed_files = [
-            os.path.join(PREPROCESSED_DIR, "CLEANED_SMSSpamCollection.csv"),
-            os.path.join(PREPROCESSED_DIR, "CLEANED_tagalog_sms.csv"),
-            os.path.join(PREPROCESSED_DIR, "CLEANED PH Spam + Marketing SMS.csv"),
-            os.path.join(PREPROCESSED_DIR, "CLEANED_Philippine_Spam_Scam_SMS.csv"),
-        ]
+    # try:
+    #     # Load all preprocessed files
+    #     preprocessed_files = [
+    #         os.path.join(PREPROCESSED_DIR, "CLEANED_SMSSpamCollection.csv"),
+    #         os.path.join(PREPROCESSED_DIR, "CLEANED_tagalog_sms.csv"),
+    #         os.path.join(PREPROCESSED_DIR, "CLEANED PH Spam + Marketing SMS.csv"),
+    #         os.path.join(PREPROCESSED_DIR, "CLEANED_Philippine_Spam_Scam_SMS.csv"),
+    #     ]
         
-        dfs = []
-        for file in preprocessed_files:
-            if os.path.exists(file):
-                dfs.append(pd.read_csv(file))
+    #     dfs = []
+    #     for file in preprocessed_files:
+    #         if os.path.exists(file):
+    #             dfs.append(pd.read_csv(file))
         
-        if dfs:
-            df_combined = pd.concat(dfs, ignore_index=True)
+    #     if dfs:
+    #         df_combined = pd.concat(dfs, ignore_index=True)
             
-            # Calculate totals
-            total_rows = len(df_combined)
-            total_english_spam = len(df_combined[(df_combined["Language"] == "English") & (df_combined["Label"] == 1)])
-            total_english_ham = len(df_combined[(df_combined["Language"] == "English") & (df_combined["Label"] == 0)])
-            total_taglish_spam = len(df_combined[(df_combined["Language"] == "Taglish") & (df_combined["Label"] == 1)])
-            total_taglish_ham = len(df_combined[(df_combined["Language"] == "Taglish") & (df_combined["Label"] == 0)])
+    #         # Calculate totals
+    #         total_rows = len(df_combined)
+    #         total_english_spam = len(df_combined[(df_combined["Language"] == "English") & (df_combined["Label"] == 1)])
+    #         total_english_ham = len(df_combined[(df_combined["Language"] == "English") & (df_combined["Label"] == 0)])
+    #         total_taglish_spam = len(df_combined[(df_combined["Language"] == "Taglish") & (df_combined["Label"] == 1)])
+    #         total_taglish_ham = len(df_combined[(df_combined["Language"] == "Taglish") & (df_combined["Label"] == 0)])
             
-            print(f"\nTotal rows across all batches: {total_rows}")
-            print(f"\nLanguage x Label breakdown (TOTAL):")
-            print(f"  English Spam: {total_english_spam}")
-            print(f"  English Ham: {total_english_ham}")
-            print(f"  Taglish Spam: {total_taglish_spam}")
-            print(f"  Taglish Ham: {total_taglish_ham}")
-            print(f"\nLabel totals:")
-            print(f"  Total Spam: {total_english_spam + total_taglish_spam}")
-            print(f"  Total Ham: {total_english_ham + total_taglish_ham}")
-            print("="*60 + "\n")
-    except Exception as e:
-        print(f"Could not calculate overall totals: {e}\n")
+    #         print(f"\nTotal rows across all batches: {total_rows}")
+    #         print(f"\nLanguage x Label breakdown (TOTAL):")
+    #         print(f"  English Spam: {total_english_spam}")
+    #         print(f"  English Ham: {total_english_ham}")
+    #         print(f"  Taglish Spam: {total_taglish_spam}")
+    #         print(f"  Taglish Ham: {total_taglish_ham}")
+    #         print(f"\nLabel totals:")
+    #         print(f"  Total Spam: {total_english_spam + total_taglish_spam}")
+    #         print(f"  Total Ham: {total_english_ham + total_taglish_ham}")
+    #         print("="*60 + "\n")
+    # except Exception as e:
+    #     print(f"Could not calculate overall totals: {e}\n")
 
