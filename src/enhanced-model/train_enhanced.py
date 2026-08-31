@@ -21,11 +21,8 @@ os.makedirs(MODEL_SAVE_DIR, exist_ok=True)
 
 # ---------------------------------------------------------
 # TESTING MODE - flip this to False for the real training run.
-# When True: uses 1 epoch and a small sample of the data, so you can confirm
-# the whole pipeline (data loading, GPU, checkpointing) works in a minute or
-# two instead of sitting through a full multi-hour run just to catch a typo.
 # ---------------------------------------------------------
-TESTING_MODE = True
+TESTING_MODE = False
 
 # ---------------------------------------------------------
 # BLOCK 1: HYPERPARAMETERS & TRAINING CONFIGURATION
